@@ -57,7 +57,6 @@ precip_loss = torch.nn.CrossEntropyLoss()
 optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 train_dl, val_dl, test_dl = return_dataset()
 
-# Базовый ориентир на валидации ("завтра как сегодня" для температур и самый частый класс для осадков)
 val_y_temp = torch.cat([yb_t for _, yb_t, _ in val_dl], dim=0)
 val_y_precip = torch.cat([yb_p for _, _, yb_p in val_dl], dim=0)
 baseline_mae = val_y_temp.abs().mean().item()
