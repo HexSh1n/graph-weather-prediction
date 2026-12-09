@@ -9,9 +9,6 @@ with open('weather/graph.json', encoding='utf-8') as file:
     graph = json.load(file)
 
 bins = [0.1, 2.5, 10]
-all_x = []
-all_y_precip = []
-all_y_temp = []
 
 class CitiesDataset(Dataset):
     def __init__(self, x: torch.Tensor, y_temp: torch.Tensor, y_precip: torch.Tensor, window: int = 7):
@@ -29,7 +26,10 @@ class CitiesDataset(Dataset):
         y_precip = self.y_precip[index + self.window - 1]
         return x, y_temp, y_precip
 
-def return_dataset():
+def return_dataset(scaler_path: str = "scaler.npz"):
+    all_x = []
+    all_y_precip = []
+    all_y_temp = []
     for city in graph['cities']:
         data = pd.read_csv(f'./weather/{city}.csv').sort_values('date')
         dayOfYear = pd.to_datetime(data['date']).dt.dayofyear
@@ -66,6 +66,8 @@ def return_dataset():
 
     mean = x_train.mean((0,1), keepdims=True)
     std = x_train.std((0,1), keepdims=True)
+    if scaler_path:
+        np.savez(scaler_path, mean=mean, std=std)
 
     x_train_norm = (x_train - mean) / (std + 1e-8)
     x_val_norm = (x_val - mean) / (std + 1e-8)
