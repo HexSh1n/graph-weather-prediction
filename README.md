@@ -12,6 +12,8 @@ Multi-task spatio-temporal weather forecasting across **16 Russian million-plus 
   4. Multi-task heads:
      - Temperature deltas (`delta_temp_max`, `delta_temp_min`) trained with `MSELoss`.
      - Precipitation intensity class (`< 0.1 mm`, `0.1–2.5 mm`, `2.5–10 mm`, `>= 10 mm`) trained with `CrossEntropyLoss`.
+- **Graph-free `GRU` baseline (`train_gru_only.py`):**
+  Processes each city independently without neighbor message passing (`Linear(14 -> 32) -> LayerNorm -> SiLU -> GRU(32 -> 64) -> Linear(64 -> 32) -> GELU -> Dropout(0.3)` + identical dual heads) to isolate the exact contribution of the spatial graph.
 - **Leak-free time split & normalization:** Chronological `70% / 15% / 15%` (`train / val / test`) split on 20 years of daily data (`2006-11-21` to `2026-11-21`, Open-Meteo ERA5 archive). Feature `mean` and `std` are computed strictly on `train` and saved to `scaler.npz`.
 
 ## Dataset
@@ -32,10 +34,20 @@ All models evaluated on the same chronological validation split (`AdamW`, `lr=1e
 | `GATv2 + GRU` + skip-connection + `LayerNorm` | `6.146` | `1.694 °C` | `57.4%` |
 | **`GATv2 + GRU` + skip + `heads=4` + `Dropout`** | **`6.027`** | **`1.673 °C`** | **`57.0%`** |
 
-**Held-out Test Split (best checkpoint):**
-- **Test Loss:** `6.283` | **Test Temp MAE:** `1.679 °C` | **Test Precip Acc:** `56.4%`
+**Held-out Test Split (`test.py`, best `GATv2 + GRU` checkpoint):**
+- **Test Loss:** `6.241` | **Test Temp MAE:** `1.693 °C` (`T_max`: `1.815 °C`, `T_min`: `1.571 °C`)
+- **Test Precip Accuracy:** `56.4%` | **Macro F1:** `0.331`
 
-> Key finding: A naive `GATv2` without skip-connections *underperformed* the graph-free `GRU` baseline (`1.969 °C` vs `1.882 °C`) because neighbor aggregation blurred local city signals. Adding a residual skip-connection + `LayerNorm` let the graph learn neighbor corrections on top of local features, cutting MAE by **`-0.21 °C`** over `GRU`-only and **`-0.76 °C`** over persistence.
+| Precipitation Class | Precision | Recall | F1 | Support |
+| --- | :---: | :---: | :---: | :---: |
+| `0`: dry (`< 0.1 mm`) | `0.621` | `0.871` | `0.725` | `8,002` |
+| `1`: light (`0.1–2.5 mm`) | `0.467` | `0.442` | `0.454` | `5,919` |
+| `2`: moderate (`2.5–10 mm`) | `0.418` | `0.089` | `0.146` | `2,900` |
+| `3`: heavy (`>= 10 mm`) | `0.000` | `0.000` | `0.000` | `619` |
+
+> Key findings:
+> 1. A naive `GATv2` without skip-connections *underperformed* the graph-free `GRU` baseline (`1.969 °C` vs `1.882 °C`) because neighbor aggregation blurred local city signals. Adding a residual skip-connection + `LayerNorm` cut MAE by **`-0.21 °C`** over `GRU`-only and **`-0.76 °C`** over persistence.
+> 2. Per-class test diagnostics exposed strong class imbalance (`~13:1` dry vs heavy) and unweighted multi-task loss dominance by `MSELoss`, causing zero recall on heavy precipitation (`Macro F1 = 0.331`) despite `56.4%` overall accuracy.
 
 ## Project Structure
 
@@ -51,13 +63,14 @@ All models evaluated on the same chronological validation split (`AdamW`, `lr=1e
 
 ```bash
 pip install torch torch-geometric pandas numpy matplotlib seaborn
-python train_gat_gru.py
-python test.py
+python train_gat_gru.py      # Residual GATv2 + GRU (main model)
+python train_gru_only.py     # Graph-free GRU ablation baseline
+python test.py               # Held-out test metrics, confusion matrix & Macro F1
 ```
 
 Or open [train_colab.ipynb](train_colab.ipynb) in Google Colab with a GPU runtime.
 
 ## Roadmap
 
-- **Architecture exploration & ablation studies:** Compare `GATv2 + GRU` against a graph-free `GRU` baseline, experiment with alternative spatio-temporal architectures, regularization, and LR scheduling, and evaluate per-class precipitation metrics (macro F1, confusion matrix).
+- **Precipitation class-imbalance tuning:** Add class-weighted `CrossEntropyLoss`, multi-task loss weighting (`loss_temp + alpha * loss_precip`), and `log1p` precipitation scaling to lift Macro F1 on moderate and heavy rain classes without degrading temperature MAE.
 - **Backend & live inference:** Build a backend API service to fetch recent 7-day weather windows from Open-Meteo and serve next-day forecasts across all 16 cities.
