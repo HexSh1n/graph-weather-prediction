@@ -1,17 +1,17 @@
 # WeatherMLP — Spatio-Temporal Weather Forecasting (GATv2 + GRU)
 
-Multi-task spatio-temporal weather forecasting across **16 Russian million-plus cities** using a **Graph Attention Network (`GATv2Conv`) + `GRU`** architecture. Given a 7-day meteorological window across all cities, the model jointly predicts next-day **temperature deltas** (`T_max`, `T_min`) and **precipitation intensity class**.
+Spatio-temporal weather forecasting across **16 Russian million-plus cities** using **Graph Attention Networks (`GATv2Conv`) + `GRU`**. Given a 7-day meteorological window across all cities, two specialized models predict next-day **temperature deltas** (`T_max`, `T_min`) and **3-class precipitation intensity** (`dry`, `precip`, `heavy`).
 
 ## Architecture
 
 - **Spatial graph (`weather/graph.json`):** 16 cities connected to `k = 4` nearest neighbors (`64` directed edges, strongly connected). Edge attributes store normalized Haversine distance (`dist_norm`) and unit direction vectors (`dir_x_west_to_east`, `dir_y_south_to_north`).
-- **Residual `GATv2 -> GRU` (`train_gat_gru.py`):**
+- **Residual `GATv2 -> GRU` (`train_gat_gru.py`, `train_colab.ipynb`):**
   1. Per-day city encoder: `Linear(14 -> 32) -> LayerNorm -> SiLU`.
   2. Residual multi-head graph attention: `GATv2Conv(32 -> 32, heads=4, concat=False, dropout=0.1)` with skip-connection `GELU(LayerNorm(local + graph))`.
   3. Temporal modeling: `GRU(32 -> 64)` over the 7-day window + `Dropout(0.2)`.
-  4. Multi-task heads:
-     - Temperature deltas (`delta_temp_max`, `delta_temp_min`) trained with `MSELoss`.
-     - Precipitation intensity class (`< 0.1 mm`, `0.1–2.5 mm`, `2.5–10 mm`, `>= 10 mm`) trained with `CrossEntropyLoss`.
+  4. Two specialized models (outperformed single multi-task model on both tasks):
+     - **Temperature model (`out=2`):** predicts `delta_temp_max`, `delta_temp_min` trained with `HuberLoss`.
+     - **Precipitation model (`out=3`):** predicts 3 intensity classes (`< 0.1 mm`, `0.1–5 mm`, `>= 5 mm`) trained with `sqrt`-class-weighted `CrossEntropyLoss` and `log1p` input precipitation scaling.
 - **Graph-free `GRU` baseline (`train_gru_only.py`):**
   Processes each city independently without neighbor message passing (`Linear(14 -> 32) -> LayerNorm -> SiLU -> GRU(32 -> 64) -> Linear(64 -> 32) -> GELU -> Dropout(0.3)` + identical dual heads) to isolate the exact contribution of the spatial graph.
 - **Leak-free time split & normalization:** Chronological `70% / 15% / 15%` (`train / val / test`) split on 20 years of daily data (`2006-11-21` to `2026-11-21`, Open-Meteo ERA5 archive). Feature `mean` and `std` are computed strictly on `train` and saved to `scaler.npz`.
@@ -32,22 +32,22 @@ All models evaluated on the same chronological validation split (`AdamW`, `lr=1e
 | Naive `GATv2 + GRU` (no skip-connection) | `8.108` | `1.969 °C` | `56.4%` |
 | `GRU`-only baseline (no graph) | `7.521` | `1.882 °C` | `56.0%` |
 | `GATv2 + GRU` + skip-connection + `LayerNorm` | `6.146` | `1.694 °C` | `57.4%` |
-| **`GATv2 + GRU` + skip + `heads=4` + `Dropout`** | **`6.027`** | **`1.673 °C`** | **`57.0%`** |
+| `GATv2 + GRU` + skip + `heads=4` + `Dropout` (multi-task, 4 classes) | `6.027` | `1.673 °C` | `57.0%` |
+| **Separate `GATv2 + GRU` (`Huber` temp / `sqrt`-CE 3-class precip)** | `1.228 / 0.851` | **`1.655 °C`** | **`63.9%`** |
 
-**Held-out Test Split (`test.py`, best `GATv2 + GRU` checkpoint):**
-- **Test Loss:** `6.241` | **Test Temp MAE:** `1.693 °C` (`T_max`: `1.815 °C`, `T_min`: `1.571 °C`)
-- **Test Precip Accuracy:** `56.4%` | **Macro F1:** `0.331`
+**Held-out Test Split (best separate checkpoints):**
+- **Temperature (`HuberLoss`):** **MAE `1.684 °C`** (`T_max`: `1.810 °C`, `T_min`: `1.559 °C`)
+- **Precipitation (3 classes, `sqrt`-weighted `CrossEntropyLoss` + `log1p` input):** **Accuracy `61.9%`** (`+15.2%` over majority baseline) | **Macro F1: `0.548`**
 
 | Precipitation Class | Precision | Recall | F1 | Support |
 | --- | :---: | :---: | :---: | :---: |
-| `0`: dry (`< 0.1 mm`) | `0.621` | `0.871` | `0.725` | `8,002` |
-| `1`: light (`0.1–2.5 mm`) | `0.467` | `0.442` | `0.454` | `5,919` |
-| `2`: moderate (`2.5–10 mm`) | `0.418` | `0.089` | `0.146` | `2,900` |
-| `3`: heavy (`>= 10 mm`) | `0.000` | `0.000` | `0.000` | `619` |
+| `0`: dry (`< 0.1 mm`) | `0.711` | `0.751` | `0.731` | `8,002` |
+| `1`: precip (`0.1–5 mm`) | `0.612` | `0.540` | `0.574` | `7,553` |
+| `2`: heavy (`>= 5 mm`) | `0.307` | `0.376` | `0.338` | `1,885` |
 
 > Key findings:
-> 1. A naive `GATv2` without skip-connections *underperformed* the graph-free `GRU` baseline (`1.969 °C` vs `1.882 °C`) because neighbor aggregation blurred local city signals. Adding a residual skip-connection + `LayerNorm` cut MAE by **`-0.21 °C`** over `GRU`-only and **`-0.76 °C`** over persistence.
-> 2. Per-class test diagnostics exposed strong class imbalance (`~13:1` dry vs heavy) and unweighted multi-task loss dominance by `MSELoss`, causing zero recall on heavy precipitation (`Macro F1 = 0.331`) despite `56.4%` overall accuracy.
+> 1. **Skip-connections unlocked the spatial graph:** A naive `GATv2` without skip-connections *underperformed* the graph-free `GRU` baseline (`1.969 °C` vs `1.882 °C`) because neighbor aggregation blurred local city signals. Adding residual skip-connections + `LayerNorm` cut MAE by **`-0.23 °C`** over `GRU`-only and **`-0.78 °C`** over persistence.
+> 2. **Decoupling tasks + class weighting fixed precipitation:** In multi-task training, precipitation peaked around epoch 13 while temperature kept improving until epoch 40. Splitting into two specialized models with `sqrt` class weights, `log1p` precipitation input, and 3 clean classes lifted **Macro F1** from `0.331` (unweighted 4-class) → `0.434` (weighted 4-class) → **`0.548`** (3-class, with `85.8%` of heavy rain days flagged as wet).
 
 ## Project Structure
 
@@ -72,5 +72,4 @@ Or open [train_colab.ipynb](train_colab.ipynb) in Google Colab with a GPU runtim
 
 ## Roadmap
 
-- **Precipitation class-imbalance tuning:** Add class-weighted `CrossEntropyLoss`, multi-task loss weighting (`loss_temp + alpha * loss_precip`), and `log1p` precipitation scaling to lift Macro F1 on moderate and heavy rain classes without degrading temperature MAE.
-- **Backend & live inference:** Build a backend API service to fetch recent 7-day weather windows from Open-Meteo and serve next-day forecasts across all 16 cities.
+- **Backend & live inference:** Build a FastAPI service that fetches recent 7-day weather windows across all 16 cities from Open-Meteo, applies saved normalization stats (`scaler.npz`), and serves next-day temperature and precipitation forecasts.
