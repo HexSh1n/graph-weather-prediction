@@ -12,15 +12,14 @@ edge_index = torch.tensor(graph['edge_index'], dtype=torch.long)
 edge_attr = torch.tensor(graph['edge_attr'], dtype = torch.float32)
 
 class GAT_Weather(torch.nn.Module):
-    def __init__(self, edge_index, edge_attr, inp: int, hidden: int, edge_data: int = 3):
+    def __init__(self, edge_index, edge_attr, inp: int, out: int, hidden: int, edge_data: int = 3):
         super().__init__()
         self.register_buffer("edge_index", edge_index)
         self.register_buffer("edge_attr", edge_attr)
         self.conv1 = GATv2Conv(hidden, hidden, edge_dim=edge_data, dropout=0.1, heads=4, concat=False)
         self.gelu1 = torch.nn.GELU()
         self.gru = torch.nn.GRU(hidden, hidden*2, batch_first=True)
-        self.linear_temp = torch.nn.Linear(hidden*2, 2)
-        self.linear_precip = torch.nn.Linear(hidden*2, 4)
+        self.linear_pred = torch.nn.Linear(hidden*2, out)
         self.norm = torch.nn.LayerNorm(hidden)
         self.lin_input = torch.nn.Linear(inp, hidden)
         self.norm_encoder = torch.nn.LayerNorm(hidden)
@@ -51,16 +50,15 @@ class GAT_Weather(torch.nn.Module):
         output, _ = self.gru(x)
         x = output[:, -1, :].reshape(batch, cities, -1)
         x = self.dropout(x)
-        x_temp = self.linear_temp(x)
-        x_precip = self.linear_precip(x)
-        return x_temp, x_precip
+        return self.linear_pred(x)
 
 def train():
-    model = GAT_Weather(edge_index, edge_attr, 14, 32)
+    temp = GAT_Weather(edge_index, edge_attr, 14, 2, hidden=32)
+    precip = GAT_Weather(edge_index, edge_attr, inp=14)
     temp_loss = torch.nn.MSELoss()
     precip_loss = torch.nn.CrossEntropyLoss()
     
-    optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+    optimizer_temp = torch.optim.AdamW(model.parameters(), lr=1e-3)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=5)
     
